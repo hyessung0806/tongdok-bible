@@ -420,6 +420,7 @@ const WriteDB=(()=>{
     del:id=>tx("readwrite",st=>st.delete(id)),
     get:id=>tx("readonly",st=>st.get(id)),
     all:()=>tx("readonly",st=>st.getAll()),
+    day:p=>tx("readonly",st=>st.getAll(IDBKeyRange.bound(p,p+"\uffff"))),
     clear:()=>tx("readwrite",st=>st.clear()),
   };
 })();
@@ -582,7 +583,9 @@ async function renderRead(day){
       for(const v of verses){
         if(v.h){const hs=Array.isArray(v.h)?v.h:[v.h];for(const x of hs)html+='<div class="pericope">'+esc(x)+'</div>'}
         const wrote=state.write[vkey(seg.nr,ch,v.v)];
-        html+='<p class="v"><span class="n">'+(v.vl||v.v)+'</span>'+esc(v.t)+(wrote?'<span class="wb" title="필사함">✍</span>':'')+'</p>';
+        html+='<p class="v"><span class="n">'+(v.vl||v.v)+'</span>'+esc(v.mh?v.t.slice(0,v.c-1):v.t)
+          +(v.mh?'</p><div class="pericope">'+esc(v.mh)+'</div><p class="v">'+esc(v.t.slice(v.c)):'') // 절 중간의 소제목
+          +(wrote?'<span class="wb" title="필사함">✍</span>':'')+'</p>';
       }
     }
   }
@@ -616,12 +619,13 @@ function showWin(emoji,title,msg,nx){
 /* ───────── 필사(손글씨, 태블릿+펜) ───────── */
 const vkey=(nr,ch,v)=>nr+":"+ch+":"+v;
 // 회차의 절을 순서대로 평탄화 (renderRead와 동일 순회)
-function flattenDay(plan,day,books){
+// short: 본문을 고치기 전(2026-12-29 전, 뒷부분 빠진 절 등)에 이미 쓴 회차 → 그때 글 그대로 보여 글씨가 어긋나지 않게
+function flattenDay(plan,day,books,short){
   const r=plan.readings[day-1];const out=[];
   for(const seg of r.segments){const book=books[seg.nr];
     for(const ch of seg.chapters){const verses=book.ch[String(ch)]||[];
       for(const v of verses)out.push({nr:seg.nr,name:book.name,abbr:book.abbr,isPsalm:seg.nr===19,
-        ch,v:v.v,vl:v.vl,t:v.t,key:vkey(seg.nr,ch,v.v)})}}
+        ch,v:v.v,vl:v.vl,t:short?(v.o||(v.c?v.t.slice(0,v.c-1):v.t)):v.t,key:vkey(seg.nr,ch,v.v)})}}
   return out}
 function dayWroteCount(verses){let c=0;for(const x of verses)if(state.write[x.key])c++;return c}
 /* 필사표/이어서: 현재 회차의 필사 진척과 '마지막 필사 위치'를 기록 */
@@ -633,7 +637,7 @@ function recordWriteStat(){
   save();
 }
 
-let wDay=1,wVerses=[],wPages=[],wPageIdx=0,wStartV=0,wDrawReady=false,wLastW=0;
+let wShort=false,wDay=1,wVerses=[],wPages=[],wPageIdx=0,wStartV=0,wDrawReady=false,wLastW=0;
 let wCurPageId="",wCurStartKey="",wLoadSeq=0,strokesDirty=false,saveTimer=null; // 필사 영속화/이어쓰기
 async function renderWrite(day,idx){
   const n=state.activePlan;let plan;
@@ -643,7 +647,9 @@ async function renderWrite(day,idx){
   let books;
   try{books=Object.fromEntries(await Promise.all(nrs.map(async nr=>[nr,await getBook(nr)])))}
   catch(e){toast("본문을 불러오지 못했어요");go("#/read/"+day);return}
-  wDay=day;wVerses=flattenDay(plan,day,books);
+  const saved=await WriteDB.day(n+"|"+day+"|");
+  wShort=Array.isArray(saved)&&saved.some(x=>!x.full);
+  wDay=day;wVerses=flattenDay(plan,day,books,wShort);
   if(!wVerses.length){toast("이 회차에 필사할 절이 없어요");go("#/read/"+day);return}
   if(idx===null||idx===undefined){const u=wVerses.findIndex(x=>!state.write[x.key]);wStartV=u<0?0:u}
   else wStartV=Math.max(0,Math.min(wVerses.length-1,idx));
@@ -842,7 +848,7 @@ function flushSave(){
   if(!data.length){WriteDB.del(wCurPageId);return}
   WriteDB.put({id:wCurPageId,plan:state.activePlan,day:wDay,startKey:wCurStartKey,
     w:(r&&r.width)||0,h:(r&&r.height)||0,mode:(state.settings.traceGuide!==false?"trace":"blank"),
-    strokes:data,updated:todayStr()});
+    strokes:data,updated:todayStr(),full:!wShort});
 }
 async function loadSaved(id,token){
   let rec=null;try{rec=await WriteDB.get(id)}catch(e){}
